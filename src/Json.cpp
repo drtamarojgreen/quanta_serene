@@ -1,141 +1,248 @@
 #include "Json.h"
-#include <algorithm>
-#include <cctype>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
 
 static std::string escape(const std::string& s) {
     std::string res = "\"";
-    for (char c : s) {
-        if (c == '"') res += "\\\"";
-        else if (c == '\\') res += "\\\\";
-        else res += c;
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': res += "\\\""; break;
+            case '\\': res += "\\\\"; break;
+            case '\n': res += "\\n"; break;
+            case '\r': res += "\\r"; break;
+            case '\t': res += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof buf, "\\u%04x", c);
+                    res += buf;
+                } else {
+                    res += static_cast<char>(c);
+                }
+        }
     }
     res += "\"";
     return res;
 }
 
+static std::string format_number(double value) {
+    if (!std::isfinite(value)) return "null";
+    char buf[40];
+    // Whole numbers (ids, Unix timestamps) must survive a round trip exactly.
+    if (value == std::floor(value) && std::fabs(value) < 9007199254740992.0) {
+        std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(value));
+    } else {
+        std::snprintf(buf, sizeof buf, "%.17g", value);
+    }
+    return buf;
+}
+
 std::string JsonValue::serialize(int indent) const {
-    std::string space(indent, ' ');
     switch (type) {
         case JsonType::Null: return "null";
         case JsonType::Bool: return bool_val ? "true" : "false";
-        case JsonType::Number: {
-            std::ostringstream ss;
-            ss << num_val;
-            return ss.str();
-        }
+        case JsonType::Number: return format_number(num_val);
         case JsonType::String: return escape(str_val);
         case JsonType::Array: {
             std::string res = "[";
             for (size_t i = 0; i < array_val.size(); ++i) {
-                res += array_val[i].serialize();
-                if (i < array_val.size() - 1) res += ", ";
+                if (i) res += ", ";
+                res += array_val[i].serialize(indent);
             }
-            res += "]";
-            return res;
+            return res + "]";
         }
         case JsonType::Object: {
             std::string res = "{";
-            size_t i = 0;
+            bool first = true;
             for (auto const& pair : object_val) {
-                res += escape(pair.first) + ": " + pair.second.serialize();
-                if (++i < object_val.size()) res += ", ";
+                if (!first) res += ", ";
+                first = false;
+                res += escape(pair.first) + ": " + pair.second.serialize(indent);
             }
-            res += "}";
-            return res;
+            return res + "}";
         }
     }
     return "null";
 }
 
+namespace {
+
+/// Strict recursive-descent parser. Feeds come from third parties, so malformed
+/// input is always an error and nesting depth is bounded.
 class JsonParser {
-    std::string s;
-    size_t pos;
+public:
+    explicit JsonParser(const std::string& str) : s(str) {}
+
+    JsonValue parseDocument() {
+        JsonValue v = parseValue(0);
+        skip_ws();
+        if (pos != s.size()) fail("unexpected text after the end of the document");
+        return v;
+    }
+
+private:
+    static constexpr int kMaxDepth = 100;
+    const std::string& s;
+    size_t pos = 0;
+
+    [[noreturn]] void fail(const std::string& why) const {
+        throw std::runtime_error("Invalid JSON at character " + std::to_string(pos) + ": " + why);
+    }
+
+    char peek() const { return pos < s.size() ? s[pos] : '\0'; }
 
     void skip_ws() {
-        while (pos < s.size() && std::isspace(s[pos])) pos++;
+        while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r')) pos++;
     }
 
-public:
-    JsonParser(const std::string& str) : s(str), pos(0) {}
+    void expect(char c) {
+        if (peek() != c) fail(std::string("expected '") + c + "'");
+        pos++;
+    }
 
-    JsonValue parse() {
+    void literal(const char* word) {
+        std::string w(word);
+        if (s.compare(pos, w.size(), w) != 0) fail("unexpected value");
+        pos += w.size();
+    }
+
+    JsonValue parseValue(int depth) {
+        if (depth > kMaxDepth) fail("nested too deeply");
         skip_ws();
-        if (pos >= s.size()) return JsonValue();
-        char c = s[pos];
-        if (c == '{') return parse_object();
-        if (c == '[') return parse_array();
-        if (c == '"') return parse_string();
-        if (c == 't' || c == 'f') return parse_bool();
-        if (c == 'n') return parse_null();
-        if (std::isdigit(c) || c == '-') return parse_number();
-        return JsonValue();
+        char c = peek();
+        if (c == '{') return parseObject(depth);
+        if (c == '[') return parseArray(depth);
+        if (c == '"') return JsonValue(parseString());
+        if (c == 't') { literal("true"); return JsonValue(true); }
+        if (c == 'f') { literal("false"); return JsonValue(false); }
+        if (c == 'n') { literal("null"); return JsonValue(); }
+        if (c == '-' || (c >= '0' && c <= '9')) return parseNumber();
+        fail("unexpected value");
     }
 
-    JsonValue parse_object() {
+    JsonValue parseObject(int depth) {
         JsonValue v = JsonValue::object();
-        pos++; // '{'
+        expect('{');
+        skip_ws();
+        if (peek() == '}') { pos++; return v; }
         while (true) {
             skip_ws();
-            if (pos < s.size() && s[pos] == '}') { pos++; break; }
-            JsonValue key_v = parse_string();
-            std::string key = key_v.get_string();
+            std::string key = parseString();
             skip_ws();
-            if (pos < s.size() && s[pos] == ':') pos++;
-            v[key] = parse();
+            expect(':');
+            v[key] = parseValue(depth + 1);
             skip_ws();
-            if (pos < s.size() && s[pos] == ',') pos++;
-            else if (pos < s.size() && s[pos] == '}') { pos++; break; }
-            else break;
+            if (peek() == ',') { pos++; continue; }
+            expect('}');
+            return v;
         }
-        return v;
     }
 
-    JsonValue parse_array() {
+    JsonValue parseArray(int depth) {
         JsonValue v = JsonValue::array();
-        pos++; // '['
+        expect('[');
+        skip_ws();
+        if (peek() == ']') { pos++; return v; }
         while (true) {
+            v.push_back(parseValue(depth + 1));
             skip_ws();
-            if (pos < s.size() && s[pos] == ']') { pos++; break; }
-            v.push_back(parse());
-            skip_ws();
-            if (pos < s.size() && s[pos] == ',') pos++;
-            else if (pos < s.size() && s[pos] == ']') { pos++; break; }
-            else break;
+            if (peek() == ',') { pos++; continue; }
+            expect(']');
+            return v;
         }
-        return v;
     }
 
-    JsonValue parse_string() {
-        pos++; // '"'
+    unsigned parseHex4() {
+        unsigned code = 0;
+        for (int i = 0; i < 4; ++i) {
+            char c = peek();
+            code <<= 4;
+            if (c >= '0' && c <= '9') code |= c - '0';
+            else if (c >= 'a' && c <= 'f') code |= c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') code |= c - 'A' + 10;
+            else fail("bad \\u escape");
+            pos++;
+        }
+        return code;
+    }
+
+    void appendUtf8(std::string& out, unsigned cp) {
+        if (cp < 0x80) {
+            out += static_cast<char>(cp);
+        } else if (cp < 0x800) {
+            out += static_cast<char>(0xC0 | (cp >> 6));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            out += static_cast<char>(0xE0 | (cp >> 12));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (cp >> 18));
+            out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        }
+    }
+
+    std::string parseString() {
+        expect('"');
         std::string res;
-        while (pos < s.size() && s[pos] != '"') {
-            if (s[pos] == '\\') pos++; // Skip escape
-            res += s[pos++];
+        while (true) {
+            if (pos >= s.size()) fail("unterminated string");
+            char c = s[pos++];
+            if (c == '"') return res;
+            if (c != '\\') { res += c; continue; }
+            char e = peek();
+            pos++;
+            switch (e) {
+                case '"': case '\\': case '/': res += e; break;
+                case 'n': res += '\n'; break;
+                case 'r': res += '\r'; break;
+                case 't': res += '\t'; break;
+                case 'b': res += '\b'; break;
+                case 'f': res += '\f'; break;
+                case 'u': {
+                    unsigned cp = parseHex4();
+                    if (cp >= 0xD800 && cp < 0xDC00 && s.compare(pos, 2, "\\u") == 0) {
+                        pos += 2;
+                        unsigned low = parseHex4();
+                        if (low < 0xDC00 || low > 0xDFFF) fail("bad surrogate pair");
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                    } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+                        fail("bad surrogate pair");
+                    }
+                    appendUtf8(res, cp);
+                    break;
+                }
+                default: fail("bad escape");
+            }
         }
-        if (pos < s.size()) pos++; // '"'
-        return JsonValue(res);
     }
 
-    JsonValue parse_bool() {
-        if (s.substr(pos, 4) == "true") { pos += 4; return JsonValue(true); }
-        if (s.substr(pos, 5) == "false") { pos += 5; return JsonValue(false); }
-        return JsonValue();
-    }
-
-    JsonValue parse_null() {
-        if (s.substr(pos, 4) == "null") { pos += 4; return JsonValue(); }
-        return JsonValue();
-    }
-
-    JsonValue parse_number() {
+    JsonValue parseNumber() {
         size_t start = pos;
-        if (s[pos] == '-') pos++;
-        while (pos < s.size() && (std::isdigit(s[pos]) || s[pos] == '.')) pos++;
-        return JsonValue(std::stod(s.substr(start, pos - start)));
+        while (pos < s.size() && std::string("+-.eE0123456789").find(s[pos]) != std::string::npos) pos++;
+        std::string text = s.substr(start, pos - start);
+        char* end = nullptr;
+        double value = std::strtod(text.c_str(), &end);
+        if (*end != '\0' || !std::isfinite(value)) fail("bad number");
+        return JsonValue(value);
     }
 };
 
+}  // namespace
+
+JsonValue JsonValue::parseStrict(const std::string& s) {
+    return JsonParser(s).parseDocument();
+}
+
 JsonValue JsonValue::parse(const std::string& s) {
-    JsonParser p(s);
-    return p.parse();
+    try {
+        return parseStrict(s);
+    } catch (const std::runtime_error&) {
+        return JsonValue();
+    }
 }

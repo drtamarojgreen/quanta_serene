@@ -22,7 +22,7 @@ public:
     JsonValue(bool b) : type(JsonType::Bool), bool_val(b) {}
     JsonValue(double d) : type(JsonType::Number), num_val(d) {}
     JsonValue(int i) : type(JsonType::Number), num_val(static_cast<double>(i)) {}
-    JsonValue(long long l) : type(JsonType::Number), num_val(static_cast<double>(l)) { std::cout << "long long const" << std::endl;}
+    JsonValue(long long l) : type(JsonType::Number), num_val(static_cast<double>(l)) {}
     JsonValue(const std::string& s) : type(JsonType::String), str_val(s) {}
     JsonValue(const char* s) : type(JsonType::String), str_val(s) {}
 
@@ -84,7 +84,10 @@ public:
     const std::map<std::string, JsonValue>& get_object() const { return object_val; }
 
     std::string serialize(int indent = 0) const;
+    /// Parses a document, returning null if it is malformed.
     static JsonValue parse(const std::string& s);
+    /// Parses a document, throwing std::runtime_error if it is malformed.
+    static JsonValue parseStrict(const std::string& s);
 
     JsonType type;
     bool bool_val = false;
