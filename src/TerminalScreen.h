@@ -44,6 +44,8 @@ public:
     int width() const { return full ? breadth : std::min(breadth, kWidth); }
     bool isFull() const { return full; }
     void setFull(bool on) { full = on; }
+    bool hasColor() const { return color; }
+    void setColor(bool on) { color = on; }
     void measure();
     /// Text that lies on top of the lines, such as an open menu.
     struct Overlay { int row, column; std::string text; };
@@ -65,7 +67,7 @@ private:
     mutable platform::RawConsole console;
     std::string input;
     int height = 24, breadth = 80;
-    bool active = false, full = false;
+    bool active = false, full = false, color = true;
     static constexpr int kWidth = 80;
 };
 

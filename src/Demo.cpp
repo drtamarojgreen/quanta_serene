@@ -12,6 +12,7 @@
 #include "Platform.h"
 #include "Schedule.h"
 #include "TerminalScreen.h"
+#include "TerminalTheme.h"
 
 extern const char kDemoScreens[];
 
@@ -153,12 +154,12 @@ DemoPage pageOf(size_t i, const std::map<std::string, std::vector<std::string>>&
     const std::string count = std::to_string(i + 1) + " of " + std::to_string(kSlides.size()) + " ";
     DemoPage page;
     auto& out = page.head;
-    out = {"\033[1;7m" + fit(" " + part + "  " + s.title, width - displayWidth(count)) + count + "\033[0m"};
+    out = {theme::bar(" ✦ " + part + "  ·  " + fit(s.title, std::max(1, width - displayWidth(part) - displayWidth(count) - 8)) + count, width, color, theme::kTopBar)};
     const auto text = wrap(s.text, width);
     for (size_t k = 0; k < std::max<size_t>(3, text.size()); ++k) out.push_back(k < text.size() ? text[k] : "");
     std::string rule = "── sample ";
     while (displayWidth(rule) < width) rule += "─";
-    out.push_back(rule);
+    out.push_back(theme::paint(color, theme::kRule, rule));
     // The largest one taken that fits the window.
     auto found = all.find(s.screen);
     int taken = 80;
@@ -248,7 +249,7 @@ int runDemo() {
         const int footerWidth = displayWidth(footer);
         if (hidden) footer += "  ↑ ↓ more";
         lines.resize(std::max(1, screen.rows() - 1));
-        lines.push_back("\033[7m" + fit(" " + footer, screen.width()) + "\033[0m");
+        lines.push_back(theme::bar(" " + footer, screen.width(), color, theme::kFooterBar));
         screen.draw(lines);
 
         const Event e = screen.next();

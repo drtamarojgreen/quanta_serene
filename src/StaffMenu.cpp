@@ -8,6 +8,7 @@
 #include "AppointmentBook.h"
 #include "Availability.h"
 #include "OfficeHours.h"
+#include "TerminalTheme.h"
 #include "TextEditor.h"
 
 StaffMenu::Exit StaffMenu::open() {
@@ -69,7 +70,8 @@ void StaffMenu::turn(int pages) {
 
 bool StaffMenu::perform(const std::function<void()>& what, bool wait) {
     screen->pause();
-    std::cout << "\033[7m" << fit(" QuantaSerene" + (whose().empty() ? "" : "  " + whose()), screen->width()) << "\033[0m\n\n";
+    std::cout << theme::bar(" ✦ QuantaSerene" + (whose().empty() ? "" : "  ·  " + whose()), screen->width(), color, theme::kTopBar) << "\n"
+              << theme::rule(screen->width(), color) << "\n\n";
     bool ok = true;
     try {
         what();
@@ -213,15 +215,19 @@ std::vector<TerminalScreen::Overlay> StaffMenu::drawnMenu() const {
     const int width = menuWidth(open_), left = leftOf(menuColumn(open_), width, screen->width());
     std::string edge;
     for (int i = 0; i < width - 2; ++i) edge += "─";
-    out.push_back({0, menuColumn(open_), " " + m.title + " ▾ "});  // the open title stands out from the bar
-    out.push_back({1, left, "┌" + edge + "┐"});
+    const std::string vbar = theme::paint(color, theme::kBorder, "│");
+    out.push_back({0, menuColumn(open_), theme::paint(color, theme::kTopBarActive, " " + m.title + " ▾ ")});
+    out.push_back({1, left, theme::paint(color, theme::kBorder, "╭" + edge + "╮")});
     for (size_t i = 0; i < m.items.size(); ++i) {
         const std::string& hint = m.items[i].hint;
-        const std::string inside = " " + fit(m.items[i].label, width - 4 - displayWidth(hint)) + hint + " ";
+        const std::string label = fit(m.items[i].label, width - 4 - displayWidth(hint));
         const bool here = static_cast<int>(i) == chosen;
-        out.push_back({static_cast<int>(i) + 2, left, "│" + (here ? "\033[7m" + inside + "\033[0m" : inside) + "│"});
+        const std::string inside = here
+            ? std::string(theme::focusPrefix(color)) + " " + label + hint + " \033[0m"
+            : " " + label + theme::paint(color, theme::kMuted, hint) + " ";
+        out.push_back({static_cast<int>(i) + 2, left, vbar + inside + vbar});
     }
-    out.push_back({static_cast<int>(m.items.size()) + 2, left, "└" + edge + "┘"});
+    out.push_back({static_cast<int>(m.items.size()) + 2, left, theme::paint(color, theme::kBorder, "╰" + edge + "╯")});
     return out;
 }
 
@@ -293,10 +299,13 @@ void StaffMenu::spread(View& p) const {
 }
 
 void StaffMenu::addChoice(View& p, const std::string& label, std::function<void()> go) {
-    const std::string text = "  [ " + (full ? fit(label, screen->width() - 8) : label) + " ]";
+    const std::string inner = full ? fit(label, std::max(1, screen->width() - 8)) : label;
+    const std::string plain = "  [ ▸ " + inner + " ]";
+    const std::string styled = "  " + theme::paint(color, theme::kAccent, "[ ▸ ") + theme::paint(color, theme::kSubheading, inner) +
+                               theme::paint(color, theme::kAccent, " ]");
     if (p.firstChoice < 0) p.firstChoice = static_cast<int>(p.spots.size());
-    p.spots.push_back({static_cast<int>(p.lines.size()), 2, displayWidth(text) - 2, go});
-    p.lines.push_back(text);
+    p.spots.push_back({static_cast<int>(p.lines.size()), 2, displayWidth(plain) - 2, go});
+    p.lines.push_back(styled);
     p.actions.push_back({label, "", go});
 }
 
@@ -338,7 +347,7 @@ StaffMenu::View StaffMenu::plainPage() {
         case Kind::Activity: return listPage("What staff and administrators did in the last 7 days", {"activity"}, "For more: Type commands, and activity DAYS.");
         case Kind::AccessLog: {
             View p;
-            p.lines = {paint("1", "Who used the notes"), ""};
+            p.lines = {theme::pageTitle("Who used the notes", color), theme::rule(screen->width(), color)};
             addText(p, {tools.accessLog(), {}}, Kind::Entry);
             p.footer = {{"PgUp PgDn", 0}, {"F10 menus", kF10}, {"q back", 'q'}};
             return p;
@@ -349,20 +358,44 @@ StaffMenu::View StaffMenu::plainPage() {
 
 StaffMenu::View StaffMenu::menuPage() {
     View p;
-    p.lines = {paint("1", "QuantaSerene") + "  signed in as " + user + (whose().empty() ? "" : ", schedule of " + whose()), ""};
-    auto item = [&](const std::string& name, const std::string& about, int k) {
-        const std::string text = "  " + std::string(1, static_cast<char>(k)) + "  " + fit(name, 18 * screen->width() / 80) + about;
-        p.spots.push_back({static_cast<int>(p.lines.size()), 0, screen->width(), [this, k] { key(k, View()); }});
+    const int w = screen->width();
+    std::string header = "  " + theme::pageTitle("QuantaSerene", color) + theme::paint(color, theme::kMuted, "  ·  signed in as ") +
+                         theme::paint(color, theme::kSubheading, user);
+    if (!whose().empty()) header += theme::paint(color, theme::kMuted, "  ·  schedule of ") + theme::paint(color, theme::kAccent, whose());
+    p.lines.push_back(header);
+    p.lines.push_back("  " + theme::rule(std::max(1, w - 4), color));
+
+    // At-a-glance status strip.
+    std::string strip = "  ";
+    if (requests == 0 && conflicts == 0 && over == 0) {
+        strip += theme::paint(color, theme::kSuccess, "✓ All clear — no requests, conflicts, or unfinished appointments waiting");
+    } else {
+        auto pill = [&](const std::string& text, const char* code) {
+            if (strip.size() > 2) strip += "   ";
+            strip += theme::paint(color, code, text);
+        };
+        if (requests > 0) pill("◆ " + std::to_string(requests) + (requests == 1 ? " request waiting" : " requests waiting"), theme::kWarningBold);
+        if (conflicts > 0) pill("▲ " + std::to_string(conflicts) + (conflicts == 1 ? " conflict" : " conflicts"), theme::kDanger);
+        if (over > 0) pill("○ " + std::to_string(over) + " to finish", theme::kAccentBold);
+    }
+    p.lines.push_back(strip);
+    p.lines.push_back("  " + theme::rule(std::max(1, w - 4), color));
+
+    auto item = [&](const std::string& name, const std::string& about, int k, const char* aboutColor = theme::kMuted) {
+        const std::string badge = theme::keycap(std::string(1, static_cast<char>(k)), color);
+        const std::string label = theme::paint(color, theme::kSubheading, fit(name, 19 * w / 80));
+        const std::string text = "  " + badge + "  " + label + theme::paint(color, aboutColor, about);
+        p.spots.push_back({static_cast<int>(p.lines.size()), 0, w, [this, k] { key(k, View()); }});
         p.lines.push_back(text);
     };
     auto some = [](int n, const std::string& one, const std::string& more, const std::string& none) {
         return n == 0 ? none : std::to_string(n) + (n == 1 ? one : more);
     };
-    if (session) item("This session", "earlier notes, and writing new ones", 'n');
+    if (session) item("This session", "earlier notes, and writing new ones", 'n', theme::kSuccess);
     item("Calendar", "day, week and month", '1');
-    item("Requests", some(requests, " client is waiting", " clients are waiting", "nobody is waiting"), '2');
-    item("Conflicts", some(conflicts, " to resolve", " to resolve", "none"), '3');
-    item("Finish", some(over, " appointment is over", " appointments are over", "complete appointments, book follow-ups"), '4');
+    item("Requests", some(requests, " client is waiting", " clients are waiting", "nobody is waiting"), '2', requests ? theme::kWarning : theme::kMuted);
+    item("Conflicts", some(conflicts, " to resolve", " to resolve", "none"), '3', conflicts ? theme::kDanger : theme::kMuted);
+    item("Finish", some(over, " appointment is over", " appointments are over", "complete appointments, book follow-ups"), '4', over ? theme::kAccent : theme::kMuted);
     item("Series", "recurring appointments", '5');
     item("New appointment", "book one yourself", '6');
     item("Tools", "import, export, calendars, office hours", '7');
@@ -423,12 +456,12 @@ StaffMenu::View StaffMenu::calendarPage() {
 
 StaffMenu::View StaffMenu::listPage(const std::string& title, const Args& command, const std::string& hint, Kind opens) {
     View p;
-    p.lines = {paint("1", title), ""};
+    p.lines = {theme::pageTitle(title, color), theme::rule(screen->width(), color)};
     Captured c = tools.capture(command);
     addText(p, c, opens);
     if (!hint.empty() && !c.rows.empty()) {
         p.lines.push_back("");
-        p.lines.push_back(hint);
+        p.lines.push_back(theme::paint(color, theme::kMuted, "  " + hint));
     }
     p.footer = {{"↑ ↓ choose", 0}, {"Enter open", kEnter}, {"F10 menus", kF10}, {"q back", 'q'}};
     return p;
@@ -546,7 +579,7 @@ StaffMenu::View StaffMenu::entryPage(int id) {
 
 StaffMenu::View StaffMenu::toolsPage() {
     View p;
-    p.lines = {paint("1", "Tools"), ""};
+    p.lines = {theme::pageTitle("Tools", color), theme::rule(screen->width(), color)};
     auto source = [=](const std::string& command, const std::string& where) {
         perform([=] {
             std::string name = tools.ask("Name for it (Enter for no change):");
@@ -594,7 +627,7 @@ StaffMenu::View StaffMenu::sourcePage(int id) {
         p.lines = {"It has been removed."};
         return p;
     }
-    p.lines = {paint("1", r.text(0, "name")), ""};
+    p.lines = {theme::pageTitle(r.text(0, "name"), color), theme::rule(screen->width(), color)};
     if (r.boolean(0, "enabled")) addChoice(p, "Pause", [=] { runWith({"disable", n}); });
     else addChoice(p, "Resume", [=] { runWith({"enable", n}); });
     addChoice(p, "Remove...", [=] { runWith({"remove", n}); });  // asks by itself
@@ -625,14 +658,14 @@ StaffMenu::View StaffMenu::openPage() {
     s.minNoticeMinutes = 0;
     s.horizonDays = 100000;
     const auto open = loadAvailability(db, s, shown, 14);
-    p.lines = {paint("1", "Open times from " + formatLongDate(shown)), ""};
+    p.lines = {theme::pageTitle("Open times from " + formatLongDate(shown), color), theme::rule(screen->width(), color)};
     size_t most = 1;
     for (const auto& day : open) most = std::max(most, day.size());
     const int left = 13 * screen->width() / 80, room = screen->width() - left;
     const int across = std::max(1, std::min(room / 10, static_cast<int>(most))), each = room / across;
     for (int d = 0; d < 14; ++d) {
-        std::string line = fit(formatDate(addDays(shown, d)), left);
-        if (open[d].empty()) line += "nothing open";
+        std::string line = theme::paint(color, theme::kSubheading, fit(formatDate(addDays(shown, d)), left));
+        if (open[d].empty()) line += theme::paint(color, theme::kMuted, "nothing open");
         for (size_t i = 0; i < open[d].size(); ++i) {
             if (i && i % across == 0) {
                 p.lines.push_back(line);
@@ -642,12 +675,12 @@ StaffMenu::View StaffMenu::openPage() {
             const std::string text = formatTime(t);
             p.spots.push_back({static_cast<int>(p.lines.size()), left + static_cast<int>(i % across) * each, displayWidth(text),
                                [this, t] { runWith({"new", isoDate(localDate(t)), clockValue(minuteOfDay(t))}); }});
-            line += fit(text, each);
+            line += theme::paint(color, theme::kAccent, fit(text, each));
         }
         p.lines.push_back(line);
     }
     p.lines.push_back("");
-    p.lines.push_back("Choose a time to book it.");
+    p.lines.push_back(theme::paint(color, theme::kMuted, "  Choose a time to book it."));
     p.footer = {{"n later", 'n'}, {"p earlier", 'p'}, {"t today", 't'}, {"g date", 'g'}, {"Enter book", kEnter}, {"F10 menus", kF10}, {"q back", 'q'}};
     return p;
 }
@@ -678,7 +711,7 @@ StaffMenu::View StaffMenu::openTimePage(const Place& place) {
     const auto all = loadAvailability(db, s, day, 1);
     for (Instant t : all[0]) if (t >= place.from && t < place.to) slots.push_back(t);
 
-    p.lines.push_back(paint("1;7", fit(" Open  " + formatLongDate(day) + ", " + formatRange(place.from, place.to), screen->width())));
+    p.lines.push_back(theme::bar(" ✦ Open  " + formatLongDate(day) + ", " + formatRange(place.from, place.to), screen->width(), color, theme::kEditorBar));
     p.lines.push_back("");
     p.lines.push_back(slots.empty() ? "Nothing is open here any more."
                                     : std::to_string(slots.size()) + (slots.size() == 1 ? " appointment of " : " appointments of ") + std::to_string(s.appointmentMinutes) +
@@ -716,7 +749,7 @@ StaffMenu::View StaffMenu::openTimePage(const Place& place) {
 StaffMenu::View StaffMenu::hoursPage() {
     View p;
     const Settings s = loadSettings(db);
-    p.lines.push_back(paint("1", "Office hours of " + s.name));
+    p.lines.push_back(theme::pageTitle("Office hours of " + s.name, color));
     int from = 7 * 60, to = 19 * 60;
     for (const auto& day : s.hours) for (const auto& h : day.second) { from = std::min(from, h.opens); to = std::max(to, h.closes); }
     from = from / 60 * 60;
@@ -726,7 +759,8 @@ StaffMenu::View StaffMenu::hoursPage() {
     const int thick = full ? std::max(1, std::min(4, (screen->rows() - 12 - static_cast<int>(s.special.size())) / 7 - 1)) : 1;
     std::string scale(label, ' ');
     for (int m = from; m < to; m += 60) scale += fit(std::to_string((m / 60 + 11) % 12 + 1), each);
-    p.lines.push_back(scale);
+    p.lines.push_back(theme::paint(color, theme::kMuted, scale));
+    p.lines.push_back(std::string(label, ' ') + theme::rule(hoursShown * each, color));
     for (int i = 0; i < 7; ++i) {
         const int d = (i + 1) % 7;  // from Monday
         auto found = s.hours.find(d);
@@ -735,16 +769,17 @@ StaffMenu::View StaffMenu::hoursPage() {
         for (int column = 0; column < hoursShown * each; ++column) {
             const int m = from + column * 60 / each;
             const bool open = std::any_of(hours.begin(), hours.end(), [&](const Settings::Hours& h) { return h.opens <= m && m < h.closes; });
-            bar += open ? "░" : " ";
+            bar += open ? theme::paint(color, theme::kAccent, "▓") : theme::paint(color, theme::kMuted, "·");
         }
         for (int again = 0; again < thick; ++again) {
             p.spots.push_back({static_cast<int>(p.lines.size()), 0, screen->width(), [=] { askHours(kWeekdays[d], kWeekdays[d], hoursText(hours), false); }, again == 0});
-            p.lines.push_back(fit(again ? "" : kWeekdays[d], label) + paint("36", bar) + (again ? "" : "  " + shortHours(hours)));
+            const std::string summary = hours.empty() ? theme::paint(color, theme::kMuted, "closed") : shortHours(hours);
+            p.lines.push_back(theme::paint(color, theme::kSubheading, fit(again ? "" : kWeekdays[d], label)) + bar + (again ? "" : "  " + summary));
         }
         if (thick > 1) p.lines.push_back("");
     }
     p.lines.push_back("");
-    p.lines.push_back(paint("1", "Days that are different"));
+    p.lines.push_back(theme::emphasize(color, theme::kAccentBold, "1", "Days that are different"));
     bool any = false;
     for (const auto& x : s.special) {
         const Date day = x.first;
@@ -752,12 +787,14 @@ StaffMenu::View StaffMenu::hoursPage() {
         any = true;
         const std::string now = hoursText(x.second);
         p.spots.push_back({static_cast<int>(p.lines.size()), 0, screen->width(), [=] { askHours(isoDate(day), formatLongDate(day), now, true); }});
-        p.lines.push_back("  " + fit(formatDateYear(day), 20 * screen->width() / 80) + now);
+        p.lines.push_back("  " + theme::paint(color, theme::kSubheading, fit(formatDateYear(day), 20 * screen->width() / 80)) + now);
     }
-    if (!any) p.lines.push_back("  None, such as holidays");
+    if (!any) p.lines.push_back(theme::paint(color, theme::kMuted, "  None, such as holidays"));
     p.lines.push_back("");
-    const std::string add = "  [ Add a day or several days... ]";
-    p.spots.push_back({static_cast<int>(p.lines.size()), 2, displayWidth(add) - 2, [=] {
+    const std::string addPlain = "  [ ▸ Add a day or several days... ]";
+    const std::string addStyled = "  " + theme::paint(color, theme::kAccent, "[ ▸ ") + theme::paint(color, theme::kSubheading, "Add a day or several days...") +
+                                  theme::paint(color, theme::kAccent, " ]");
+    p.spots.push_back({static_cast<int>(p.lines.size()), 2, displayWidth(addPlain) - 2, [=] {
         perform([=] {
             const std::string first = tools.ask("First day, e.g. 2026-12-24 (Enter for none):");
             if (first.empty()) return;
@@ -768,7 +805,7 @@ StaffMenu::View StaffMenu::hoursPage() {
             if (command.size() > 2) tools.run(command);
         });
     }});
-    p.lines.push_back(add);
+    p.lines.push_back(addStyled);
     p.footer = {{"↑ ↓ choose", 0}, {"Enter change", kEnter}, {"F10 menus", kF10}, {"q back", 'q'}};
     return p;
 }
@@ -803,7 +840,7 @@ StaffMenu::View StaffMenu::notesPage(Place& place) {
     place.page = std::max(0, std::min(place.page, static_cast<int>(pages.size()) - 1));
     View p;
     const Page& shownPage = pages[place.page];
-    p.lines.push_back(paint("1;7", fit(" " + shownPage.title, screen->width())));
+    p.lines.push_back(theme::bar(" " + shownPage.title, screen->width(), color, theme::kEditorBar));
     for (const auto& l : shownPage.lines) for (const auto& piece : wrapIndented(l, screen->width())) p.lines.push_back(piece);
     if (shownPage.lines.empty()) p.lines.push_back(place.page + 1 < static_cast<int>(pages.size()) ? "No notes yet. Press → for those of earlier sessions." : "No notes yet");
     p.actions = {{"Write a note...", "w", [=] { write(id, NoteSection::General); }},
@@ -976,6 +1013,7 @@ void StaffMenu::key(int k, const View& p) {
 StaffMenu::Exit StaffMenu::loop() {
     screen.reset(new TerminalScreen);
     screen->setFull(full);
+    screen->setColor(color);
     struct Leave { std::unique_ptr<TerminalScreen>& s; ~Leave() { s.reset(); } } leave{screen};
     finished = false;
     counted = 0;
@@ -1017,9 +1055,9 @@ StaffMenu::Exit StaffMenu::loop() {
         // Lay out the bar, as much of the page as fits, and the footer.
         struct Area { int column, width, key; };
         std::vector<Area> buttons;
-        std::string footer;
+        std::string footer = " ";
         for (const auto& b : p.footer) {
-            if (!footer.empty()) footer += "  ";
+            if (footer.size() > 1) footer += " │ ";
             if (b.key && message.empty()) buttons.push_back({displayWidth(footer), displayWidth(b.label), b.key});
             footer += b.label;
         }
@@ -1040,12 +1078,14 @@ StaffMenu::Exit StaffMenu::loop() {
         here.focusShown = here.focus;
         here.scroll = std::max(0, std::min(here.scroll, length - room));
 
-        // The letter that opens a menu is underlined.
-        std::string bar = "\033[7m";
+        // The letter that opens a menu is underlined; the bar uses the serene slate-blue header in color mode.
+        std::string bar = color ? std::string("\033[") + theme::kTopBar + "m" : "\033[7m";
         int barWidth = 0;
         for (const auto& m : menus) {
             const size_t at = m.title.find_first_of(std::string{m.key, static_cast<char>(m.key - 32)});
-            bar += " " + m.title.substr(0, at) + "\033[4m" + m.title.substr(at, 1) + "\033[24m" + m.title.substr(at + 1) + " ▾ ";
+            const std::string keyOpen = color ? "\033[1;96;4m" : "\033[4m";
+            const std::string keyClose = color ? "\033[24;22;97m" : "\033[24m";
+            bar += " " + m.title.substr(0, at) + keyOpen + m.title.substr(at, 1) + keyClose + m.title.substr(at + 1) + " ▾ ";
             barWidth += displayWidth(m.title) + 4;
         }
         // At the end of the bar: whose schedule it is, if there is a choice, and the button
@@ -1057,11 +1097,19 @@ StaffMenu::Exit StaffMenu::loop() {
         if (displayWidth(button) > rest) button.clear();
         const int buttonAt = screen->width() - displayWidth(button);
         const std::string name = schedules.size() > 1 && nameWidth + displayWidth(button) <= rest ? whose() + "  " : "";
-        std::vector<std::string> lines = {bar + std::string(rest - displayWidth(name) - displayWidth(button), ' ') + name + button + "\033[0m"};
+        const std::string rightSide = color ? std::string("\033[96;44m") + name + button : name + button;
+        std::vector<std::string> lines = {bar + std::string(std::max(0, rest - displayWidth(name) - displayWidth(button)), ' ') + rightSide + "\033[0m"};
         for (int i = 0; i < room; ++i) lines.push_back(here.scroll + i < length ? p.lines[here.scroll + i] : "");
-        if (!message.empty()) footer = message;
-        else if (overflow) footer += "  (" + std::to_string(std::min(here.scroll + room, length)) + "/" + std::to_string(length) + ")";
-        lines.push_back("\033[7m" + fit(footer, screen->width()) + "\033[0m");
+        const char* footerCode = theme::kFooterBar;
+        if (!message.empty()) {
+            footerCode = message.find("saved") != std::string::npos ? theme::kFooterSuccess : theme::kFooterNotice;
+            footer = " " + message;
+        } else if (overflow) {
+            const std::string pos = "(" + std::to_string(std::min(here.scroll + room, length)) + "/" + std::to_string(length) + ") ";
+            const int gap = screen->width() - displayWidth(footer) - displayWidth(pos);
+            footer += (gap > 1 ? std::string(gap, ' ') : "  ") + pos;
+        }
+        lines.push_back(theme::bar(footer, screen->width(), color, footerCode));
         message.clear();
         int row = 0, column = 0, width = 0;
         if (here.focus >= 0) {

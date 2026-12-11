@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <tuple>
 
 #include "CalendarView.h"
+#include "TerminalTheme.h"
 
 std::optional<Event> decodeEvent(std::string& in, bool complete, bool writing) {
     auto key = [](int k) { Event e{Event::Key}; e.key = k; return e; };
@@ -172,7 +174,7 @@ std::string columns(const std::string& s, int column, int width) {
     return fit(plain, column + width).substr(fit(plain, column).size());
 }
 
-TerminalScreen::TerminalScreen() {
+TerminalScreen::TerminalScreen() : color(!std::getenv("NO_COLOR")) {
     std::cout << "\033[?1049h";  // a screen of its own: what was there before comes back later
     resume();
 }
@@ -209,17 +211,22 @@ void TerminalScreen::followMouse(bool on) {
 }
 
 void TerminalScreen::draw(const std::vector<std::string>& lines, int row, int column, int highlighted, const std::vector<Overlay>& overlays) {
-    std::string out = "\033[H\033[2J";
+    // Synchronized update reduces flicker on terminals that support DEC mode 2026,
+    // and per-line clearing avoids full-screen black flashes between redraws.
+    std::string out = "\033[?2026h\033[H";
     const size_t shown = std::min<size_t>(lines.size(), height);
-    for (size_t i = 0; i < shown; ++i) out += (i ? "\r\n" : "") + clip(lines[i], width()) + "\033[0m";
+    for (size_t i = 0; i < shown; ++i) out += (i ? "\r\n" : "") + clip(lines[i], width()) + "\033[0m\033[K";
+    if (static_cast<int>(shown) < height) out += "\033[J";
     if (highlighted && row < static_cast<int>(shown)) {
         const int visible = std::min(highlighted, width() - column);
-        out += "\033[" + std::to_string(row + 1) + ";" + std::to_string(column + 1) + "H\033[7m" + columns(lines[row], column, visible) + "\033[0m";
+        out += "\033[" + std::to_string(row + 1) + ";" + std::to_string(column + 1) + "H" + theme::focusPrefix(color) +
+               columns(lines[row], column, visible) + "\033[0m";
     }
     for (const auto& o : overlays) {
         if (o.row >= height || o.column >= width()) continue;
         out += "\033[" + std::to_string(o.row + 1) + ";" + std::to_string(o.column + 1) + "H\033[0m" + clip(o.text, width() - o.column) + "\033[0m";
     }
+    out += "\033[?2026l";
     std::cout << out << std::flush;
 }
 

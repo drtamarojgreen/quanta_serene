@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "CalendarView.h"
+#include "TerminalTheme.h"
 
 void TextBuffer::insert(const std::string& text) {
     for (size_t i = 0; i < text.size();) {
@@ -180,7 +181,8 @@ std::optional<std::string> writeText(TerminalScreen& screen, const std::string& 
     TextBuffer text(at.textWidth);
     int top = 0, page = 0, scroll = 0;
     const std::string save = "Ctrl-S save", cancel = "Esc cancel";
-    auto bar = [](const std::string& s, int width) { return "\033[7m" + fit(" " + s, width) + "\033[0m"; };
+    const bool color = screen.hasColor();
+    auto bar = [color](const std::string& s, int width) { return theme::bar(" " + s, width, color, theme::kEditorBar); };
     auto arrange = [&] {
         at = Layout(screen, showPages);
         text.resize(at.textWidth);
@@ -209,9 +211,10 @@ std::optional<std::string> writeText(TerminalScreen& screen, const std::string& 
         std::vector<std::string> lines;
         if (at.beside) {
             lines.push_back(bar(panelTitle, at.panelWidth) + "  " + bar(title, at.textWidth));
+            const std::string sep = theme::paint(color, theme::kRule, "│") + " ";
             for (int i = 0; i < at.textRows; ++i) {
                 const std::string left = panelRow(i);
-                lines.push_back(left + "\033[0m" + std::string(std::max(0, at.panelWidth - displayWidth(withoutCodes(left))), ' ') + "│ " + textRow(i));
+                lines.push_back(left + "\033[0m" + std::string(std::max(0, at.panelWidth - displayWidth(withoutCodes(left))), ' ') + sep + textRow(i));
             }
         } else {
             if (at.shown) {
@@ -224,8 +227,9 @@ std::optional<std::string> writeText(TerminalScreen& screen, const std::string& 
         std::string help = save + "  " + cancel;
         if (!pages.empty()) help += at.shown ? "  PgDn older  PgUp newer  Ctrl-P hide notes" : "  Ctrl-P show notes";
         if (screen.width() >= 100) help += "  Ctrl-F 80 columns";
-        lines.push_back(giveUp ? "Give up this note? y: yes, it is lost   any other key: go on writing"
-                               : help + "  " + std::to_string(text.lines()) + (text.lines() == 1 ? " line" : " lines"));
+        const std::string statusLine = help + "  ·  " + std::to_string(text.lines()) + (text.lines() == 1 ? " line" : " lines");
+        lines.push_back(giveUp ? theme::bar(" Give up this note? y: yes, it is lost   any other key: go on writing", screen.width(), color, theme::kEditorWarn)
+                               : theme::bar(statusLine, screen.width(), color, theme::kFooterBar));
         screen.draw(lines);
         if (!giveUp) screen.showCursor(at.textTop + row - top, at.textLeft + text.cursorColumn());
     };

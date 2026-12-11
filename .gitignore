@@ -1,6 +1,11 @@
 # Executables
 QuantaSerene
+QuantaSerene.exe
+QuantaSereneStaff
+QuantaSereneStaff.exe
 test_runner
+/test_sdd_*
+build_tests/
 
 # Object files
 *.o

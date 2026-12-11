@@ -25,6 +25,7 @@
 #include "Prompt.h"
 #include "ScheduleDatabase.h"
 #include "StaffMenu.h"
+#include "TerminalTheme.h"
 #include "Text.h"
 
 namespace {
@@ -193,10 +194,17 @@ public:
     void summary() {
         size_t pending = pendingRequests(db).size();
         int conflicts = listConflicts(db, 1).total;
-        std::cout << pending << (pending == 1 ? " request" : " requests") << " waiting, " << conflicts
-                  << (conflicts == 1 ? " conflict" : " conflicts") << " to resolve.\n";
+        std::cout << (pending ? paint(theme::kWarningBold, "◆ " + std::to_string(pending) + (pending == 1 ? " request" : " requests"))
+                              : paint(theme::kSuccess, "✓ 0 requests"))
+                  << " waiting, "
+                  << (conflicts ? paint(theme::kDanger, "▲ " + std::to_string(conflicts) + (conflicts == 1 ? " conflict" : " conflicts"))
+                                : paint(theme::kSuccess, "0 conflicts"))
+                  << " to resolve.\n";
         size_t over = appointmentsToComplete(db).size();
-        if (over) std::cout << over << (over == 1 ? " appointment is" : " appointments are") << " over and not completed. See: complete\n";
+        if (over) {
+            std::cout << paint(theme::kAccentBold, "○ " + std::to_string(over))
+                      << (over == 1 ? " appointment is" : " appointments are") << " over and not completed. See: complete\n";
+        }
         unsent();
     }
 
@@ -526,17 +534,20 @@ private:
     }
 
     std::string statusText(const Entry& e) const {
-        std::string s = e.appointment ? e.status : "busy";
-        return paint(s == "pending" ? "33" : s == "confirmed" ? "32" : "2", pad(s, 11));
+        const std::string s = e.appointment ? e.status : "busy";
+        const std::string icon = s == "pending" ? "◆ " : s == "confirmed" ? "● " : s == "completed" ? "✓ " : s == "busy" ? "◌ " : "✕ ";
+        const char* code = s == "pending" ? theme::kWarning : s == "confirmed" ? theme::kSuccess : theme::kMuted;
+        return paint(code, pad(icon + s, 13));
     }
 
     void line(const Entry& e, const std::string& when, size_t width) const {
         mark(e.id);
-        std::cout << "  " << pad("#" + std::to_string(e.id), 7) << pad(when, width) << statusText(e) << label(e)
-                  << paint("2", (e.clientId ? " " + clientNumber(e.clientId) : "") + (e.frequency.empty() ? "" : "  (" + parseFrequency(e.frequency)->label() + ")") + "  [" + e.origin + "]") << (e.conflict ? paint("1;31", "  CONFLICT") : "")
-                  << (e.contested ? paint("33", "  SAME TIME") : "")
-                  << (e.siteTime ? paint("33", "  SITE NOW SHOWS " + formatDateTime(e.siteTime)) : "")
-                  << (e.missing ? paint("33", "  NO LONGER ON SITE") : "") << "\n";
+        std::cout << "  " << paint(theme::kAccent, pad("#" + std::to_string(e.id), 7)) << pad(when, width) << statusText(e) << label(e)
+                  << paint("2", (e.clientId ? " " + clientNumber(e.clientId) : "") + (e.frequency.empty() ? "" : "  (" + parseFrequency(e.frequency)->label() + ")") + "  [" + e.origin + "]")
+                  << (e.conflict ? "  " + paint(theme::kDangerBadge, " ▲ CONFLICT ") : "")
+                  << (e.contested ? paint(theme::kWarningBold, "  ◆ SAME TIME") : "")
+                  << (e.siteTime ? paint(theme::kWarning, "  SITE NOW SHOWS " + formatDateTime(e.siteTime)) : "")
+                  << (e.missing ? paint(theme::kWarning, "  NO LONGER ON SITE") : "") << "\n";
     }
 
     Entry entry(int id) {
@@ -1019,9 +1030,10 @@ private:
             if (value.empty()) return;
             std::string indented;
             for (char c : value) { indented += c; if (c == '\n') indented += std::string(2 + wide(11), ' '); }
-            std::cout << "  " << pad(name, 11) << indented << "\n";
+            std::cout << "  " << paint(theme::kMuted, pad(name, 11)) << indented << "\n";
         };
-        std::cout << paint("1", "#" + std::to_string(id) + "  " + label(e)) << "\n";
+        std::cout << paint(theme::kHeading, "✦ #" + std::to_string(id) + "  " + label(e)) << "\n"
+                  << "  " << theme::rule(std::max(1, columns - 4), color) << "\n";
         field("When", formatLongDate(localDate(e.start)) + ", " + formatRange(e.start, e.end));
         field("Status", e.appointment ? e.status : "busy");
         if (e.appointment) field("Client", clientNumber(e.clientId) + (e.clientAppointments > 1 ? ", with " + std::to_string(e.clientAppointments) + " appointments" : ""));
@@ -1085,10 +1097,11 @@ private:
     void client(int id) {
         const auto c = findClient(db, id);
         if (!c) throw UserError("There is no client " + clientNumber(id) + ".");
-        std::cout << paint("1", clientNumber(id) + "  " + (c->name.empty() ? "(no name given)" : c->name)) << "\n";
-        if (!c->phone.empty()) std::cout << "  " << pad("Phone", 11) << c->phone << "\n";
-        if (!c->email.empty()) std::cout << "  " << pad("Email", 11) << c->email << "\n";
-        std::cout << "  Appointments\n";
+        std::cout << paint(theme::kHeading, "✦ " + clientNumber(id) + "  " + (c->name.empty() ? "(no name given)" : c->name)) << "\n"
+                  << "  " << theme::rule(std::max(1, columns - 4), color) << "\n";
+        if (!c->phone.empty()) std::cout << "  " << paint(theme::kMuted, pad("Phone", 11)) << c->phone << "\n";
+        if (!c->email.empty()) std::cout << "  " << paint(theme::kMuted, pad("Email", 11)) << c->email << "\n";
+        std::cout << "  " << paint(theme::kAccentBold, "Appointments") << "\n";
         for (const auto& e : appointmentsOf(db, id)) {
             mark(e.id);
             std::cout << "  " << pad("#" + std::to_string(e.id), 7) << pad(formatNumericDate(localDate(e.start)) + " " + formatTime(e.start), 21) << statusText(e) << e.title << "\n";
@@ -1196,10 +1209,10 @@ private:
         for (int i = 0; i < r.rows(); ++i) {
             mark(r.integer(i, "id"));
             std::cout << "  " << pad("#" + r.text(i, "id"), 6) << pad(r.text(i, "name"), 26) << pad(r.text(i, "purpose"), 10);
-            if (!r.boolean(i, "enabled")) std::cout << paint("2", "paused");
-            else if (!r.isNull(i, "last_error")) std::cout << paint("1;31", "FAILED");
-            else if (r.isNull(i, "ok")) std::cout << "waiting for first check";
-            else std::cout << paint("32", "ok");
+            if (!r.boolean(i, "enabled")) std::cout << paint(theme::kMuted, "◌ paused");
+            else if (!r.isNull(i, "last_error")) std::cout << paint(theme::kDangerBadge, " ▲ FAILED ");
+            else if (r.isNull(i, "ok")) std::cout << paint(theme::kWarning, "◆ waiting for first check");
+            else std::cout << paint(theme::kSuccess, "● ok");
             if (!r.isNull(i, "ok")) std::cout << "  last read " << formatDateTime(r.integer(i, "ok"));
             if (r.boolean(i, "sync_requested") && r.boolean(i, "enabled") && !r.isNull(i, "ok")) std::cout << "  (check requested)";
             std::cout << "\n        " << paint("2", r.isNull(i, "url") ? "imported file" : r.text(i, "url")) << "\n";
@@ -1401,11 +1414,15 @@ int main(int argc, char** argv) {
         if (app.hasScreen()) {
             app.menu();
         } else {
-            std::cout << "QuantaSerene, signed in as " << app.user() << ". Type help for commands.\n";
+            const bool color = platform::outputIsTerminal() && !std::getenv("NO_COLOR");
+            std::cout << theme::pageTitle("QuantaSerene", color) << theme::paint(color, theme::kMuted, "  ·  signed in as ")
+                      << theme::paint(color, theme::kSubheading, app.user()) << ". Type help for commands.\n";
             app.summary();
         }
+        const bool colorPrompt = platform::outputIsTerminal() && !std::getenv("NO_COLOR");
+        const std::string prompt = colorPrompt ? theme::paint(true, theme::kAccentBold, "quanta") + theme::paint(true, theme::kMuted, " › ") : "> ";
         std::string line;
-        while (!app.wantsToQuit() && std::cout << "> " << std::flush && platform::readLine(line)) {
+        while (!app.wantsToQuit() && std::cout << prompt << std::flush && platform::readLine(line)) {
             try {
                 Args words = split(line);
                 if (words.empty()) continue;

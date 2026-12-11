@@ -121,11 +121,13 @@ constexpr int kLegend = 49;  // its width
 
 /// The title, with the legend at the end of the same line if there is room for both.
 std::string titleLine(const ViewStyle& style, const std::string& title, bool today, bool& legendShown) {
-    std::string text = title;
-    if (today && displayWidth(title) + 9 + 2 + kLegend <= style.width) text += "  (today)";
-    const int room = style.width - displayWidth(text);
+    const bool showToday = today && displayWidth(title) + 9 + 2 + kLegend <= style.width;
+    const int titleWidth = displayWidth(title) + (showToday ? 9 : 0);
+    const int room = style.width - titleWidth;
     legendShown = room >= kLegend + 1;
-    return paint(style, today ? "1;7" : "1", text) + (legendShown ? std::string(room - kLegend, ' ') + legend(style) : "") + "\n";
+    std::string heading = paint(style, style.color ? "1;96" : (today ? "1;7" : "1"), title);
+    if (showToday) heading += "  " + paint(style, style.color ? "1;30;46" : "1;7", "(today)");
+    return heading + (legendShown ? std::string(room - kLegend, ' ') + legend(style) : "") + "\n";
 }
 
 /// Where `count` columns begin that together take up exactly the width from `from` to `to`.
@@ -195,9 +197,17 @@ int linesFor(const ViewStyle& style, int available, int row, int rows) {
     return style.stretch && available > rows ? available * (row + 1) / rows - available * row / rows : 1;
 }
 
-std::string gutter(int minute) {
-    if (minute % 60) return std::string(kGutter, ' ');
-    return fit(formatHour(minute), kGutter);
+std::string gutter(const ViewStyle& style, int minute) {
+    if (minute % 60) return paint(style, "2", std::string(kGutter - 2, ' ') + "┆") + " ";
+    return paint(style, "2", fit(formatHour(minute), kGutter - 2) + "│") + " ";
+}
+
+std::string blankGutter(const ViewStyle& style) {
+    return paint(style, "2", std::string(kGutter - 2, ' ') + "│") + " ";
+}
+
+std::string allDayGutter(const ViewStyle& style) {
+    return paint(style, "2", fit("All day", kGutter - 2) + "│") + " ";
 }
 
 /// The line that the next character of `text` goes on.
@@ -208,7 +218,7 @@ HotSpot spot(int line, int column, int width, bool first = true) {
 }
 
 std::string dayHeading(const ViewStyle& style, const Date& d, const std::string& text, int width) {
-    return paint(style, d == style.today ? "1;7" : "1", fit(text, width));
+    return paint(style, d == style.today ? "1;30;46" : "1;36", fit(text, width));
 }
 
 }  // namespace
@@ -223,7 +233,7 @@ std::string dayView(const Date& day, const std::vector<Entry>& all, const Settin
                 spots->push_back(spot(lineOf(out), kGutter, style.width - kGutter));
                 spots->back().entry = e->id;
             }
-            out += fit("All day", kGutter) + box(style, shadeOf(*e), " #" + std::to_string(e->id) + " " + nameOf(*e), style.width - kGutter) + "\n";
+            out += allDayGutter(style) + box(style, shadeOf(*e), " #" + std::to_string(e->id) + " " + nameOf(*e), style.width - kGutter) + "\n";
         } else {
             timed.push_back(e);
         }
@@ -266,7 +276,7 @@ std::string dayView(const Date& day, const std::vector<Entry>& all, const Settin
         const bool open = shadeOf(here, s, style, from, to) == Shade::Open;
         const int repeat = linesFor(style, available, i, count);
         for (int again = 0; again < repeat; ++again, ++lineNumber) {
-            out += again ? std::string(kGutter, ' ') : gutter(rows[i].from);
+            out += again ? blankGutter(style) : gutter(style, rows[i].from);
             if (open || here.empty()) {
                 // What is closed can be booked, too, by whoever sets the hours.
                 out += open ? box(style, Shade::Open, wasOpen || again ? "" : " open", right - kGutter) : std::string(right - kGutter, ' ');
@@ -339,7 +349,7 @@ std::string weekView(const Date& anyDay, const std::vector<Entry>& all, const Se
         }
     };
     if (std::any_of(whole.begin(), whole.end(), [](const Entries& w) { return !w.empty(); })) {
-        out += fit("All day", kGutter);
+        out += allDayGutter(style);
         for (int d = 0; d < 7; ++d) {
             const Date day = addDays(first, d);
             mark(d, whole[d], {}, 0, 0, false, false);
@@ -360,7 +370,7 @@ std::string weekView(const Date& anyDay, const std::vector<Entry>& all, const Se
         const Row& row = rows[i];
         const int repeat = linesFor(style, available, static_cast<int>(i), static_cast<int>(rows.size()));
         for (int again = 0; again < repeat; ++again, ++lineNumber) {
-            out += again ? std::string(kGutter, ' ') : gutter(row.from);
+            out += again ? blankGutter(style) : gutter(style, row.from);
             for (int d = 0; d < 7; ++d) {
                 const Date day = addDays(first, d);
                 const Instant from = localInstant(day, row.from), to = localInstant(day, row.to);
@@ -395,16 +405,17 @@ std::string monthView(const Date& anyDay, const std::vector<Entry>& all, const S
             for (int i = 0; i < inner(d); ++i) out += "─";
             out += d < 6 ? middle : right;
         }
-        return out + "\n";
+        return paint(style, "2", out) + "\n";
     };
+    const std::string vbar = paint(style, "2", "│");
     bool legendShown = false;
     std::string out = titleLine(style, std::string(kMonths[anyDay.month - 1]) + " " + std::to_string(anyDay.year), false, legendShown) + " ";
     for (int d = 0; d < 7; ++d) {
         std::string name = kDays[d];
         if (static_cast<int>(name.size()) > inner(d)) name.resize(3);
-        out += fit(name, inner(d)) + (d < 6 ? " " : "");
+        out += paint(style, "1;36", fit(name, inner(d))) + (d < 6 ? " " : "");
     }
-    out += "\n" + rule("┌", "┬", "┐");
+    out += "\n" + rule("╭", "┬", "╮");
 
     Settings s = settings;  // open for staff to book, not only for clients to ask for
     s.minNoticeMinutes = 0;
@@ -468,7 +479,7 @@ std::string monthView(const Date& anyDay, const std::vector<Entry>& all, const S
     }
 
     for (int w = 0; w < count; ++w) {
-        std::vector<std::string> lines(height[w], "│");
+        std::vector<std::string> lines(height[w], vbar);
         const int top = lineOf(out);
         for (int d = 0; d < 7; ++d) {
             const Day& day = grid[w][d];
@@ -522,11 +533,11 @@ std::string monthView(const Date& anyDay, const std::vector<Entry>& all, const S
                         mark(i, 0, width, &item.what);
                     }
                 }
-                lines[i] += text + "│";
+                lines[i] += text + vbar;
             }
         }
         for (const auto& l : lines) out += l + "\n";
-        out += w + 1 < count ? rule("├", "┼", "┤") : rule("└", "┴", "┘");
+        out += w + 1 < count ? rule("├", "┼", "┤") : rule("╰", "┴", "╯");
     }
     return out + (legendShown ? "" : legend(style) + "\n");
 }
